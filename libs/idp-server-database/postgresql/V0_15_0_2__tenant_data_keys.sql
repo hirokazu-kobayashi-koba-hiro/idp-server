@@ -50,7 +50,7 @@ CREATE INDEX idx_tenant_data_keys_kek_id
 
 -- Whether any token is still under a data key: none means the key can be destroyed.
 CREATE INDEX idx_linked_external_accounts_encryption_key_id
-    ON linked_external_accounts (encryption_key_id);
+    ON linked_external_accounts (tenant_id, encryption_key_id);
 
 ALTER TABLE linked_external_accounts ALTER COLUMN encryption_key_id DROP DEFAULT;
 

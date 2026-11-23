@@ -30,6 +30,6 @@ CREATE TABLE tenant_data_keys
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE INDEX idx_linked_external_accounts_encryption_key_id
-    ON linked_external_accounts (encryption_key_id);
+    ON linked_external_accounts (tenant_id, encryption_key_id);
 
 ALTER TABLE linked_external_accounts ALTER COLUMN encryption_key_id DROP DEFAULT;

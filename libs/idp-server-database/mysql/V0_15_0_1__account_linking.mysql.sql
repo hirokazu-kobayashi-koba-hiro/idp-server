@@ -66,8 +66,14 @@ CREATE INDEX idx_linked_external_accounts_user
 CREATE INDEX idx_linked_external_accounts_federated_user
     ON linked_external_accounts (tenant_id, provider, federated_user_id);
 
-CREATE INDEX idx_linked_external_accounts_access_token_expires_at
-    ON linked_external_accounts (tenant_id, access_token_expires_at);
+-- The management API lists a tenant's links newest first, unfiltered, by period or by provider,
+-- and unlinks them in batches in the same order. Without these the tenant's rows are read whole
+-- and sorted for every page.
+CREATE INDEX idx_linked_external_accounts_created_at
+    ON linked_external_accounts (tenant_id, created_at DESC, id);
+
+CREATE INDEX idx_linked_external_accounts_provider_created_at
+    ON linked_external_accounts (tenant_id, provider, created_at DESC, id);
 
 -- ============================================================================
 -- 2. account_linking_sessions
