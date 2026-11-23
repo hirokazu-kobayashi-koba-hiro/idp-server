@@ -2,7 +2,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@jest/glo
 import {
   adminServerConfig,
   backendUrl,
-  clientSecretBasicClient,
   clientSecretPostClient,
   federationServerConfig,
   publicClient,
@@ -27,7 +26,8 @@ import {
 /**
  * 外部IdPアカウント連携 (#1531)
  *
- * 外部IdP役は federation テナント自身。RP は test-tenant の clientSecretPost。
+ * 外部IdP役は federation テナント自身。RP は test-tenant に、外部IdP役は federation テナントに、
+ * このテストだけの client を作る。共有の client は別の作業でも登録し直されるので、連携の設定を載せない。
  * 連携は park-and-claim で進む: 未認証の callback は何も確定させず、
  * Bearer を持つ complete だけが linked_external_accounts に書く。
  */
@@ -35,6 +35,24 @@ describe("account linking", () => {
 
   const PROVIDER = "account-linking";
   const RETURN_TO = "https://client.example.org/linking/callback";
+
+  /** 連携する RP。test-tenant に作る。 */
+  const rpClient = {
+    clientId: uuidv4(),
+    clientSecret: `account-linking-rp-${uuidv4()}`,
+    redirectUri: "https://client.example.org/callback",
+  };
+  /** 連携の設定を持たない、同じ test-tenant の別の RP。 */
+  const otherRpClient = {
+    clientId: uuidv4(),
+    clientSecret: `account-linking-other-rp-${uuidv4()}`,
+    redirectUri: "https://client.example.org/callback",
+  };
+  /** 外部IdP役テナントで、連携先として idp-server が使う client。 */
+  const externalClient = {
+    clientId: uuidv4(),
+    clientSecret: `account-linking-external-${uuidv4()}`,
+  };
 
   const ownerUser = {
     username: "ito.ichiro@gmail.com",
@@ -51,8 +69,8 @@ describe("account linking", () => {
   const login = async (user, scope = `openid profile email ${MANAGE_SCOPE}`) => {
     const { status, authorizationResponse } = await requestAuthorizations({
       endpoint: serverConfig.authorizationEndpoint,
-      clientId: clientSecretPostClient.clientId,
-      redirectUri: clientSecretPostClient.redirectUri,
+      clientId: rpClient.clientId,
+      redirectUri: rpClient.redirectUri,
       responseType: "code",
       state: "account-linking-e2e",
       scope,
@@ -64,9 +82,9 @@ describe("account linking", () => {
       endpoint: serverConfig.tokenEndpoint,
       code: authorizationResponse.code,
       grantType: "authorization_code",
-      redirectUri: clientSecretPostClient.redirectUri,
-      clientId: clientSecretPostClient.clientId,
-      clientSecret: clientSecretPostClient.clientSecret,
+      redirectUri: rpClient.redirectUri,
+      clientId: rpClient.clientId,
+      clientSecret: rpClient.clientSecret,
     });
     expect(tokenResponse.status).toBe(200);
 
@@ -262,8 +280,8 @@ describe("account linking", () => {
   const isActiveAtExternalIdp = async (token) => {
     const params = new URLSearchParams();
     params.append("token", token);
-    params.append("client_id", clientSecretPostClient.clientId);
-    params.append("client_secret", clientSecretPostClient.clientSecret);
+    params.append("client_id", externalClient.clientId);
+    params.append("client_secret", externalClient.clientSecret);
     const response = await post({
       url: `${backendUrl}/${federationServerConfig.tenantId}/v1/tokens/introspection`,
       body: params.toString(),
@@ -331,6 +349,171 @@ describe("account linking", () => {
       url: `${backendUrl}/${serverConfig.tenantId}/v1/me/linking-providers`,
       headers: { Authorization: `Bearer ${accessToken}` },
     });
+
+  const callbackUriOf = (provider) => `${backendUrl}/${serverConfig.tenantId}/v1/linking/callback/${provider}`;
+
+  /** test-tenant の 2 つの連携先。外部IdP役テナントの、このテストの client を使う。 */
+  const linkingProviders = () => {
+    const issuer = federationServerConfig.issuer;
+    const common = {
+      type: "standard",
+      provider: "standard",
+      issuer,
+      authorization_endpoint: `${issuer}/v1/authorizations`,
+      token_endpoint: `${issuer}/v1/tokens`,
+      revocation_endpoint: `${issuer}/v1/tokens/revocation`,
+      client_id: externalClient.clientId,
+      client_secret: externalClient.clientSecret,
+      client_authentication_type: "client_secret_post",
+      response_types_supported: ["code"],
+      code_challenge_methods_supported: ["S256"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      duplicate_link_policy: "reject",
+      refresh_token_expires_in: 86400,
+    };
+    return [
+      {
+        id: PROVIDER_CONFIG_ID,
+        type: "account-linking",
+        sso_provider: PROVIDER,
+        enabled: true,
+        payload: {
+          ...common,
+          issuer_name: PROVIDER,
+          userinfo_endpoint: `${issuer}/v1/userinfo`,
+          jwks_uri: `${issuer}/v1/jwks`,
+          redirect_uri: callbackUriOf(PROVIDER),
+          scopes_supported: ["openid", "profile", "email", "offline_access"],
+          subject_types_supported: ["public"],
+          id_token_signing_alg_values_supported: ["RS256"],
+          token_endpoint_auth_methods_supported: ["client_secret_post"],
+          userinfo_mapping_rules: [
+            { from: "$.http_request.response_body.sub", to: "external_user_id" },
+            { from: "$.http_request.response_body.email", to: "email" },
+            { from: "$.http_request.response_body.name", to: "name" },
+          ],
+          store_credentials: true,
+          access_token_expires_in: 300,
+        },
+      },
+      {
+        id: OAUTH2_CONFIG_ID,
+        type: "account-linking",
+        sso_provider: OAUTH2_PROVIDER,
+        enabled: true,
+        payload: {
+          ...common,
+          issuer_name: OAUTH2_PROVIDER,
+          description:
+            "Plain OAuth 2.0 delegation: no openid scope, so no id_token, and no userinfo endpoint. Several accounts are allowed, so each link is added.",
+          redirect_uri: callbackUriOf(OAUTH2_PROVIDER),
+          scopes_supported: ["account", "offline_access"],
+          multiple_accounts: true,
+        },
+      },
+    ];
+  };
+
+  const orgTenantApi = (tenantId) =>
+    `${backendUrl}/v1/management/organizations/${serverConfig.organizationId}/tenants/${tenantId}`;
+  const providersBefore = [];
+
+  /**
+   * このテストの client を作り、test-tenant の連携先をその client に向ける。連携先は前からあれば
+   * 書き換えて afterAll で戻し、無ければ作って afterAll で消す。
+   */
+  beforeAll(async () => {
+    const headers = { Authorization: `Bearer ${await requestAdminAccessToken()}` };
+    const clients = [
+      {
+        tenantId: federationServerConfig.tenantId,
+        body: {
+          client_id: externalClient.clientId,
+          client_secret: externalClient.clientSecret,
+          redirect_uris: [callbackUriOf(PROVIDER), callbackUriOf(OAUTH2_PROVIDER)],
+          response_types: ["code"],
+          grant_types: ["authorization_code", "refresh_token"],
+          scope: "openid profile email offline_access account",
+          client_name: "Account linking e2e (as the external IdP's client)",
+          token_endpoint_auth_method: "client_secret_post",
+          application_type: "web",
+        },
+      },
+      {
+        tenantId: serverConfig.tenantId,
+        body: {
+          client_id: rpClient.clientId,
+          client_secret: rpClient.clientSecret,
+          redirect_uris: [rpClient.redirectUri],
+          response_types: ["code"],
+          grant_types: ["authorization_code", "refresh_token"],
+          scope: `openid profile email offline_access linked_account:read ${MANAGE_SCOPE} ${READ_TOKEN_SCOPE}`,
+          client_name: "Account linking e2e RP",
+          token_endpoint_auth_method: "client_secret_post",
+          application_type: "web",
+          extension: {
+            linking_return_uris: [RETURN_TO],
+            linking_providers: [PROVIDER, OAUTH2_PROVIDER],
+            linking_token_providers: [PROVIDER, OAUTH2_PROVIDER],
+          },
+        },
+      },
+      {
+        tenantId: serverConfig.tenantId,
+        body: {
+          client_id: otherRpClient.clientId,
+          client_secret: otherRpClient.clientSecret,
+          redirect_uris: [otherRpClient.redirectUri],
+          response_types: ["code"],
+          grant_types: ["authorization_code"],
+          scope: `openid ${MANAGE_SCOPE}`,
+          client_name: "Account linking e2e RP without linking settings",
+          token_endpoint_auth_method: "client_secret_basic",
+          application_type: "web",
+        },
+      },
+    ];
+    for (const { tenantId, body } of clients) {
+      const created = await postWithJson({ url: `${orgTenantApi(tenantId)}/clients`, headers, body });
+      expect(created.status).toBe(201);
+    }
+
+    for (const provider of linkingProviders()) {
+      const configUrl = `${orgTenantApi(serverConfig.tenantId)}/federation-configurations/${provider.id}`;
+      const current = await get({ url: configUrl, headers });
+      if (current.status === 200) {
+        providersBefore.push(current.data);
+        const updated = await putWithJson({ url: configUrl, headers, body: provider });
+        expect(updated.status).toBe(200);
+      } else {
+        const created = await postWithJson({
+          url: `${orgTenantApi(serverConfig.tenantId)}/federation-configurations`,
+          headers,
+          body: provider,
+        });
+        expect(created.status).toBe(201);
+      }
+    }
+  });
+
+  afterAll(async () => {
+    const headers = { Authorization: `Bearer ${await requestAdminAccessToken()}` };
+    for (const provider of linkingProviders()) {
+      const configUrl = `${orgTenantApi(serverConfig.tenantId)}/federation-configurations/${provider.id}`;
+      const before = providersBefore.find((it) => it.id === provider.id);
+      if (before) {
+        await putWithJson({ url: configUrl, headers, body: before });
+      } else {
+        await deletion({ url: configUrl, headers });
+      }
+    }
+    await deletion({ url: `${orgTenantApi(serverConfig.tenantId)}/clients/${rpClient.clientId}`, headers });
+    await deletion({ url: `${orgTenantApi(serverConfig.tenantId)}/clients/${otherRpClient.clientId}`, headers });
+    await deletion({
+      url: `${orgTenantApi(federationServerConfig.tenantId)}/clients/${externalClient.clientId}`,
+      headers,
+    });
+  });
 
   /**
    * ownerUser は実行をまたいで使い回すので、前の実行の連携が残っている。複数を許す連携先は
@@ -598,8 +781,8 @@ describe("account linking", () => {
       const stale = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(stale.status).toBe(404);
     });
@@ -653,7 +836,7 @@ describe("account linking", () => {
           ],
           body_mapping_rules: [
             { from: "$.request_body.access_token", to: "token" },
-            { static_value: clientSecretPostClient.clientId, to: "client_id" },
+            { static_value: externalClient.clientId, to: "client_id" },
             { static_value: clientSecret, to: "client_secret" },
           ],
         },
@@ -664,7 +847,7 @@ describe("account linking", () => {
     const OWN_API_USERINFO = {
       provider: "oauth-extension",
       userinfo_endpoint: INTROSPECTION,
-      userinfo_execution: userinfoExecution(clientSecretPostClient.clientSecret),
+      userinfo_execution: userinfoExecution(externalClient.clientSecret),
       userinfo_mapping_rules: [
         { from: "$.userinfo_execution_http_requests[0].response_body.sub", to: "external_user_id" },
         { from: "$.userinfo_execution_http_requests[0].response_body.username", to: "email" },
@@ -840,8 +1023,8 @@ describe("account linking", () => {
         const response = await retrieveToken({
           alias,
           token: accessToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
         });
         expect(response.status).toBe(200);
         return response.data.access_token;
@@ -955,8 +1138,8 @@ describe("account linking", () => {
           const response = await retrieveToken({
             alias,
             token: accessToken,
-            clientId: clientSecretPostClient.clientId,
-            clientSecret: clientSecretPostClient.clientSecret,
+            clientId: rpClient.clientId,
+            clientSecret: rpClient.clientSecret,
           });
           expect(response.status).toBe(200);
           return response.data.access_token;
@@ -1025,8 +1208,8 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(200);
@@ -1051,8 +1234,8 @@ describe("account linking", () => {
       // idp-server のトークンではないので、idp-server のイントロスペクションでは有効にならない。
       const introspectionParams = new URLSearchParams();
       introspectionParams.append("token", response.data.access_token);
-      introspectionParams.append("client_id", clientSecretPostClient.clientId);
-      introspectionParams.append("client_secret", clientSecretPostClient.clientSecret);
+      introspectionParams.append("client_id", rpClient.clientId);
+      introspectionParams.append("client_secret", rpClient.clientSecret);
       const introspectionResponse = await post({
         url: `${backendUrl}/${serverConfig.tenantId}/v1/tokens/introspection`,
         body: introspectionParams.toString(),
@@ -1069,8 +1252,8 @@ describe("account linking", () => {
         await retrieveToken({
           alias,
           token: accessToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
           forceRefresh,
         });
 
@@ -1078,8 +1261,8 @@ describe("account linking", () => {
       const revokeAtExternalIdp = async (token) => {
         const params = new URLSearchParams();
         params.append("token", token);
-        params.append("client_id", clientSecretPostClient.clientId);
-        params.append("client_secret", clientSecretPostClient.clientSecret);
+        params.append("client_id", externalClient.clientId);
+        params.append("client_secret", externalClient.clientSecret);
         const response = await post({
           url: `${backendUrl}/${federationServerConfig.tenantId}/v1/tokens/revocation`,
           body: params.toString(),
@@ -1193,8 +1376,8 @@ describe("account linking", () => {
       const retrieved = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(retrieved.status).toBe(200);
 
@@ -1211,8 +1394,8 @@ describe("account linking", () => {
       const refused = await retrieveToken({
         alias: `${PROVIDER}-1`,
         token: "not-a-token",
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(refused.status).toBe(401);
 
@@ -1227,8 +1410,8 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(403);
@@ -1254,7 +1437,7 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
+        clientId: rpClient.clientId,
         clientSecret: "wrong-secret",
       });
       console.log(response.status, response.data);
@@ -1265,8 +1448,8 @@ describe("account linking", () => {
     it("refuses a request without the user's token", async () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(400);
@@ -1278,7 +1461,7 @@ describe("account linking", () => {
     it("answers invalid_client before looking at a missing user token", async () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
-        clientId: clientSecretPostClient.clientId,
+        clientId: rpClient.clientId,
         clientSecret: "wrong-secret",
       });
       console.log(response.status, response.data);
@@ -1289,7 +1472,7 @@ describe("account linking", () => {
     it("answers invalid_client before looking at whom the user token was issued to", async () => {
       const accessToken = await login(ownerUser, `openid profile email ${MANAGE_SCOPE} ${READ_TOKEN_SCOPE}`);
 
-      const basic = Buffer.from(`${clientSecretBasicClient.clientId}:wrong-secret`).toString("base64");
+      const basic = Buffer.from(`${otherRpClient.clientId}:wrong-secret`).toString("base64");
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
         token: accessToken,
@@ -1305,7 +1488,7 @@ describe("account linking", () => {
       const accessToken = await login(ownerUser, `openid profile email ${MANAGE_SCOPE} ${READ_TOKEN_SCOPE}`);
 
       const basic = Buffer.from(
-        `${clientSecretBasicClient.clientId}:${clientSecretBasicClient.clientSecret}`
+        `${otherRpClient.clientId}:${otherRpClient.clientSecret}`
       ).toString("base64");
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
@@ -1321,8 +1504,8 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-1`,
         token: "not-a-token",
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(401);
@@ -1344,8 +1527,8 @@ describe("account linking", () => {
       const loginWithDPoP = async (user) => {
         const { authorizationResponse } = await requestAuthorizations({
           endpoint: serverConfig.authorizationEndpoint,
-          clientId: clientSecretPostClient.clientId,
-          redirectUri: clientSecretPostClient.redirectUri,
+          clientId: rpClient.clientId,
+          redirectUri: rpClient.redirectUri,
           responseType: "code",
           state: "account-linking-dpop",
           scope: `openid profile email ${MANAGE_SCOPE} ${READ_TOKEN_SCOPE}`,
@@ -1355,9 +1538,9 @@ describe("account linking", () => {
           endpoint: serverConfig.tokenEndpoint,
           code: authorizationResponse.code,
           grantType: "authorization_code",
-          redirectUri: clientSecretPostClient.redirectUri,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          redirectUri: rpClient.redirectUri,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
           additionalHeaders: {
             DPoP: await createDPoPProof({
               privateKey: keyPair.privateKey,
@@ -1379,8 +1562,8 @@ describe("account linking", () => {
         const response = await retrieveToken({
           alias,
           token: boundToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
           headers: {
             DPoP: await createDPoPProof({
               privateKey: keyPair.privateKey,
@@ -1401,8 +1584,8 @@ describe("account linking", () => {
         const response = await retrieveToken({
           alias: `${PROVIDER}-1`,
           token: boundToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
         });
         console.log(response.status, response.data);
         expect(response.status).toBe(401);
@@ -1416,8 +1599,8 @@ describe("account linking", () => {
         const response = await retrieveToken({
           alias: `${PROVIDER}-1`,
           token: boundToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
           headers: {
             DPoP: await createDPoPProof({
               privateKey: otherKeyPair.privateKey,
@@ -1695,8 +1878,8 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias: `${PROVIDER}-9999`,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(404);
@@ -1712,8 +1895,8 @@ describe("account linking", () => {
       const tokenResponse = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
       const externalAccessToken = tokenResponse.data.access_token;
@@ -1726,8 +1909,8 @@ describe("account linking", () => {
       const afterResponse = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(afterResponse.status).toBe(404);
 
@@ -1809,8 +1992,8 @@ describe("account linking", () => {
       const tokenResponse = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
       const externalAccessToken = tokenResponse.data.access_token;
@@ -1835,8 +2018,8 @@ describe("account linking", () => {
       const tokenResponse = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
       const externalAccessToken = tokenResponse.data.access_token;
@@ -1978,21 +2161,21 @@ describe("account linking", () => {
       // 同じユーザーが別のクライアントで得た、manage 付きのトークン。
       const { authorizationResponse } = await requestAuthorizations({
         endpoint: serverConfig.authorizationEndpoint,
-        clientId: clientSecretBasicClient.clientId,
-        redirectUri: clientSecretBasicClient.redirectUri,
+        clientId: otherRpClient.clientId,
+        redirectUri: otherRpClient.redirectUri,
         responseType: "code",
         state: "account-linking-other-client",
         scope: `openid ${MANAGE_SCOPE}`,
         user: ownerUser,
       });
       const basic = Buffer.from(
-        `${clientSecretBasicClient.clientId}:${clientSecretBasicClient.clientSecret}`
+        `${otherRpClient.clientId}:${otherRpClient.clientSecret}`
       ).toString("base64");
       const otherClientToken = await requestToken({
         endpoint: serverConfig.tokenEndpoint,
         code: authorizationResponse.code,
         grantType: "authorization_code",
-        redirectUri: clientSecretBasicClient.redirectUri,
+        redirectUri: otherRpClient.redirectUri,
         basicAuth: { Authorization: `Basic ${basic}` },
       });
       expect(otherClientToken.status).toBe(200);
@@ -2024,8 +2207,8 @@ describe("account linking", () => {
     const isActiveAtExternalIdp = async (token) => {
       const params = new URLSearchParams();
       params.append("token", token);
-      params.append("client_id", clientSecretPostClient.clientId);
-      params.append("client_secret", clientSecretPostClient.clientSecret);
+      params.append("client_id", externalClient.clientId);
+      params.append("client_secret", externalClient.clientSecret);
       const response = await post({
         url: `${backendUrl}/${federationServerConfig.tenantId}/v1/tokens/introspection`,
         body: params.toString(),
@@ -2066,8 +2249,8 @@ describe("account linking", () => {
       const tokenResponse = await retrieveToken({
         alias,
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
       externalAccessToken = tokenResponse.data.access_token;
@@ -2281,8 +2464,8 @@ describe("account linking", () => {
     const isActiveAtExternalIdp = async (token) => {
       const params = new URLSearchParams();
       params.append("token", token);
-      params.append("client_id", clientSecretPostClient.clientId);
-      params.append("client_secret", clientSecretPostClient.clientSecret);
+      params.append("client_id", externalClient.clientId);
+      params.append("client_secret", externalClient.clientSecret);
       const response = await post({
         url: `${backendUrl}/${federationServerConfig.tenantId}/v1/tokens/introspection`,
         body: params.toString(),
@@ -2325,8 +2508,8 @@ describe("account linking", () => {
       const tokenResponse = await retrieveToken({
         alias: aliases[0],
         token: accessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
       externalAccessToken = tokenResponse.data.access_token;
@@ -2410,6 +2593,18 @@ describe("account linking", () => {
       const dryRun = await deletion({ url: `${orgBase}/${id}?dry_run=true`, headers: { Authorization: `Bearer ${remover}` } });
       expect(dryRun.status).toBe(200);
       expect(dryRun.data.dry_run).toBe(true);
+
+      // unlink-all も解除と同じ idp:linked-account:delete。dry_run なので何も消さない。
+      const unlinkAllUrl = `${orgBase}/unlink-all?dry_run=true`;
+      const byReader = await postWithJson({ url: unlinkAllUrl, headers: { Authorization: `Bearer ${reader}` }, body: {} });
+      expect(byReader.status).toBe(403);
+      const byRemover = await postWithJson({
+        url: unlinkAllUrl,
+        headers: { Authorization: `Bearer ${remover}` },
+        body: { provider: PROVIDER_FILTER },
+      });
+      expect(byRemover.status).toBe(200);
+      expect(byRemover.data.remaining).toBeGreaterThanOrEqual(2);
     });
 
     it("is reachable at system level too", async () => {
@@ -2430,6 +2625,14 @@ describe("account linking", () => {
       });
       expect(response.status).toBe(200);
       expect(response.data.total_count).toBe(2);
+
+      const unlinkAll = await postWithJson({
+        url: `${backendUrl}/v1/management/tenants/${serverConfig.tenantId}/linked-external-accounts/unlink-all?dry_run=true`,
+        headers: { Authorization: `Bearer ${systemTokenResponse.data.access_token}` },
+        body: { provider: PROVIDER_FILTER, max_count: 1 },
+      });
+      expect(unlinkAll.status).toBe(200);
+      expect(unlinkAll.data).toMatchObject({ dry_run: true, max_count: 1 });
     });
 
     it("refuses to remove a provider that links still use, and never renames one", async () => {
@@ -2612,7 +2815,7 @@ describe("account linking", () => {
 
       const location = await signInRequestFor(linkResponse.data.start_url);
       const params = location.searchParams;
-      expect(params.get("client_id")).toBe(clientSecretPostClient.clientId);
+      expect(params.get("client_id")).toBe(rpClient.clientId);
       expect(params.get("prompt")).toBe("login");
       expect(params.get("login_hint")).toBe(`sub:${await ownerSub(accessToken)}`);
       expect(params.get("idp_linking_state")).toBe(linkResponse.data.state);
@@ -2645,7 +2848,7 @@ describe("account linking", () => {
     // 連携に普段より強いログインを求める設定（linking_acr_values）。ログインが新しくても acr が当たらなければ
     // ログインし直しへ送り、その認可リクエストに acr_values を載せて、acr に当てた認証ポリシーを効かせる。
     it("sends a recent sign-in that did not reach the client's linking_acr_values to sign in again with acr_values", async () => {
-      const clientUrl = `${backendUrl}/v1/management/organizations/${serverConfig.organizationId}/tenants/${serverConfig.tenantId}/clients/${clientSecretPostClient.clientId}`;
+      const clientUrl = `${backendUrl}/v1/management/organizations/${serverConfig.organizationId}/tenants/${serverConfig.tenantId}/clients/${rpClient.clientId}`;
       const adminHeaders = { Authorization: `Bearer ${await requestAdminAccessToken()}` };
       const current = await get({ url: clientUrl, headers: adminHeaders });
       expect(current.status).toBe(200);
@@ -2759,8 +2962,8 @@ describe("account linking", () => {
       const response = await retrieveToken({
         alias: linkedAlias,
         token: linkedAccessToken,
-        clientId: clientSecretPostClient.clientId,
-        clientSecret: clientSecretPostClient.clientSecret,
+        clientId: rpClient.clientId,
+        clientSecret: rpClient.clientSecret,
       });
       console.log(response.status, response.data);
       expect(response.status).toBe(400);
@@ -2985,8 +3188,8 @@ describe("account linking", () => {
         retrieveToken({
           alias,
           token: accessToken,
-          clientId: clientSecretPostClient.clientId,
-          clientSecret: clientSecretPostClient.clientSecret,
+          clientId: rpClient.clientId,
+          clientSecret: rpClient.clientSecret,
         });
 
       const before = await retrieve();
@@ -3297,14 +3500,11 @@ describe("account linking", () => {
    */
   describe("tenant deletion", () => {
     const LINKING_PROVIDER = "account-linking-oauth2";
-    // 外部IdP役テナントの clientSecretPost。連携の callback をこの client の redirect_uris に足す。
-    const EXTERNAL_CLIENT_ID = "5b5fa267-9b15-4efd-8762-60f42398ab8b";
 
     let systemAccessToken;
     let organizationId;
+    const organizationIds = [];
     let tenantId;
-    let externalClientUrl;
-    let externalClientBefore;
 
     const requestSystemAccessToken = async () => {
       const response = await requestToken({
@@ -3321,9 +3521,10 @@ describe("account linking", () => {
     };
 
     /** 連携できる最小のテナントを作る。管理者ユーザーが、そのまま連携するユーザーも兼ねる。 */
-    const createLinkingTenant = async () => {
+    const createLinkingTenant = async (providerPayload = {}) => {
       const timestamp = Date.now();
       organizationId = uuidv4();
+      organizationIds.push(organizationId);
       tenantId = uuidv4();
       const clientId = uuidv4();
       const clientSecret = `client-secret-${uuidv4()}`;
@@ -3369,7 +3570,7 @@ describe("account linking", () => {
           client: {
             client_id: clientId,
             client_secret: clientSecret,
-            redirect_uris: [clientSecretPostClient.redirectUri],
+            redirect_uris: [rpClient.redirectUri],
             response_types: ["code"],
             grant_types: ["authorization_code", "password"],
             scope,
@@ -3480,8 +3681,8 @@ describe("account linking", () => {
             authorization_endpoint: `${federationServerConfig.issuer}/v1/authorizations`,
             token_endpoint: `${federationServerConfig.issuer}/v1/tokens`,
             revocation_endpoint: `${federationServerConfig.issuer}/v1/tokens/revocation`,
-            client_id: clientSecretPostClient.clientId,
-            client_secret: clientSecretPostClient.clientSecret,
+            client_id: externalClient.clientId,
+            client_secret: externalClient.clientSecret,
             client_authentication_type: "client_secret_post",
             redirect_uri: callbackUri,
             scopes_supported: ["account", "offline_access"],
@@ -3490,6 +3691,7 @@ describe("account linking", () => {
             grant_types_supported: ["authorization_code", "refresh_token"],
             duplicate_link_policy: "reject",
             refresh_token_expires_in: 86400,
+            ...providerPayload,
           },
         },
       });
@@ -3503,43 +3705,36 @@ describe("account linking", () => {
     });
 
     afterAll(async () => {
-      if (externalClientBefore) {
-        await putWithJson({
-          url: externalClientUrl,
-          headers: { Authorization: `Bearer ${await requestAdminAccessToken()}` },
-          body: externalClientBefore,
-        });
-      }
-      if (organizationId) {
+      for (const id of organizationIds) {
         await deletion({
-          url: `${backendUrl}/v1/management/orgs/${organizationId}`,
+          url: `${backendUrl}/v1/management/orgs/${id}`,
           headers: { Authorization: `Bearer ${await requestSystemAccessToken()}` },
         }).catch(() => {});
       }
     });
 
-    it("revokes the linked accounts' tokens at the external IdP before the tenant goes", async () => {
-      const tenant = await createLinkingTenant();
-
-      // 外部IdP役の client に、このテナントの callback を一時的に足す。afterAll で元に戻す。
-      externalClientUrl = `${backendUrl}/v1/management/organizations/${serverConfig.organizationId}/tenants/${federationServerConfig.tenantId}/clients/${EXTERNAL_CLIENT_ID}`;
+    /** 外部IdP役の、このテストの client に、このテナントの callback を足す。 */
+    const allowCallbackAtExternalIdp = async (tenant) => {
+      const externalClientUrl = `${orgTenantApi(federationServerConfig.tenantId)}/clients/${externalClient.clientId}`;
       const externalHeaders = { Authorization: `Bearer ${await requestAdminAccessToken()}` };
-      const externalClient = await get({ url: externalClientUrl, headers: externalHeaders });
-      expect(externalClient.status).toBe(200);
-      const { created_at, updated_at, ...externalClientBody } = externalClient.data;
-      externalClientBefore = externalClientBody;
+      const current = await get({ url: externalClientUrl, headers: externalHeaders });
+      expect(current.status).toBe(200);
+      const { created_at, updated_at, ...externalClientBody } = current.data;
       const addCallback = await putWithJson({
         url: externalClientUrl,
         headers: externalHeaders,
         body: { ...externalClientBody, redirect_uris: [...externalClientBody.redirect_uris, tenant.callbackUri] },
       });
       expect(addCallback.status).toBe(200);
+    };
 
+    /** テナントのユーザーでログインし、連携と保管トークンの取得に使うアクセストークンを返す。 */
+    const signIn = async (tenant) => {
       const { status, authorizationResponse } = await requestAuthorizations({
         endpoint: `${backendUrl}/${tenantId}/v1/authorizations`,
         authorizeEndpoint: `${backendUrl}/${tenantId}/v1/authorizations/{id}/authorize`,
         clientId: tenant.clientId,
-        redirectUri: clientSecretPostClient.redirectUri,
+        redirectUri: rpClient.redirectUri,
         responseType: "code",
         state: "tenant-deletion",
         scope: `openid profile email ${MANAGE_SCOPE} ${READ_TOKEN_SCOPE}`,
@@ -3558,14 +3753,17 @@ describe("account linking", () => {
         endpoint: `${backendUrl}/${tenantId}/v1/tokens`,
         code: authorizationResponse.code,
         grantType: "authorization_code",
-        redirectUri: clientSecretPostClient.redirectUri,
+        redirectUri: rpClient.redirectUri,
         clientId: tenant.clientId,
         clientSecret: tenant.clientSecret,
       });
       expect(tokenResponse.status).toBe(200);
-      const accessToken = tokenResponse.data.access_token;
-      const bearer = { Authorization: `Bearer ${accessToken}` };
+      return tokenResponse.data.access_token;
+    };
 
+    /** 1 件連携し、その alias を返す。 */
+    const linkAtTenant = async (accessToken) => {
+      const bearer = { Authorization: `Bearer ${accessToken}` };
       const linkResponse = await postWithJson({
         url: `${backendUrl}/${tenantId}/v1/me/linked-external-accounts/link/${LINKING_PROVIDER}`,
         headers: bearer,
@@ -3582,17 +3780,29 @@ describe("account linking", () => {
         body: { state: linkResponse.data.state },
       });
       expect(completeResponse.status).toBe(201);
+      return completeResponse.data.alias;
+    };
 
+    /** 連携の保管トークン（外部IdP のアクセストークン）を取り出す。 */
+    const storedTokenOf = async (tenant, accessToken, alias) => {
       const params = new URLSearchParams();
       params.append("token", accessToken);
       params.append("client_id", tenant.clientId);
       params.append("client_secret", tenant.clientSecret);
       const storedToken = await post({
-        url: `${backendUrl}/${tenantId}/v1/linked-external-accounts/${completeResponse.data.alias}/token`,
+        url: `${backendUrl}/${tenantId}/v1/linked-external-accounts/${alias}/token`,
         body: params.toString(),
       });
       expect(storedToken.status).toBe(200);
-      const externalAccessToken = storedToken.data.access_token;
+      return storedToken.data.access_token;
+    };
+
+    it("revokes the linked accounts' tokens at the external IdP before the tenant goes", async () => {
+      const tenant = await createLinkingTenant();
+      await allowCallbackAtExternalIdp(tenant);
+      const accessToken = await signIn(tenant);
+      const alias = await linkAtTenant(accessToken);
+      const externalAccessToken = await storedTokenOf(tenant, accessToken, alias);
       expect(await isActiveAtExternalIdp(externalAccessToken)).toBe(true);
 
       const deleteResponse = await deletion({ url: tenant.tenantApi, headers: tenant.headers });
@@ -3600,6 +3810,56 @@ describe("account linking", () => {
 
       // ユーザー削除と違い、失効はテナントの削除の中で同期的に終わっている。
       expect(await isActiveAtExternalIdp(externalAccessToken)).toBe(false);
+    });
+
+    /**
+     * 連携が多いテナント（連携と一時保存中の連携セッションが合わせて 100 件超）は、削除の前に
+     * unlink-all で少しずつ解除する。ここでは件数を小さくして、少しずつ進むことと、空になれば消せることを見る。
+     */
+    it("unlinks a tenant's links in batches through unlink-all, and then deletes the tenant", async () => {
+      const tenant = await createLinkingTenant({ multiple_accounts: true });
+      await allowCallbackAtExternalIdp(tenant);
+      const accessToken = await signIn(tenant);
+      const aliases = [
+        await linkAtTenant(accessToken),
+        await linkAtTenant(accessToken),
+        await linkAtTenant(accessToken),
+      ];
+      const externalAccessTokens = [];
+      for (const alias of aliases) {
+        externalAccessTokens.push(await storedTokenOf(tenant, accessToken, alias));
+      }
+      const unlinkAll = (body, query = "") =>
+        postWithJson({ url: `${tenant.tenantApi}/linked-external-accounts/unlink-all${query}`, headers: tenant.headers, body });
+
+      const malformed = await unlinkAll({ max_count: 0 });
+      expect(malformed.status).toBe(400);
+      expect(malformed.data.error_messages).toEqual(["max_count must be an integer from 1 to 1000."]);
+
+      const dryRun = await unlinkAll({ max_count: 2 }, "?dry_run=true");
+      expect(dryRun.status).toBe(200);
+      expect(dryRun.data).toMatchObject({ dry_run: true, remaining: 3, max_count: 2 });
+
+      const first = await unlinkAll({ max_count: 2 });
+      expect(first.status).toBe(200);
+      expect(first.data).toEqual({ unlinked: 2, revoked: 2, parked_sessions: 0, revoked_parked_sessions: 0, remaining: 1 });
+
+      const otherProvider = await unlinkAll({ provider: "no-such-provider" });
+      expect(otherProvider.status).toBe(200);
+      expect(otherProvider.data).toMatchObject({ unlinked: 0, remaining: 0 });
+
+      const second = await unlinkAll({ provider: LINKING_PROVIDER });
+      expect(second.status).toBe(200);
+      expect(second.data).toMatchObject({ unlinked: 1, revoked: 1, remaining: 0 });
+
+      for (const token of externalAccessTokens) {
+        expect(await isActiveAtExternalIdp(token)).toBe(false);
+      }
+      const list = await get({ url: `${tenant.tenantApi}/linked-external-accounts`, headers: tenant.headers });
+      expect(list.data.total_count).toBe(0);
+
+      const deleteResponse = await deletion({ url: tenant.tenantApi, headers: tenant.headers });
+      expect(deleteResponse.status).toBe(204);
     });
   });
 });
