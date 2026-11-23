@@ -86,6 +86,15 @@ public class AccountLinkingSessionDataSource
   }
 
   @Override
+  public long countParked(Tenant tenant) {
+    Map<String, String> result = executor.selectParkedCount(tenant);
+    if (result == null || result.get("count") == null) {
+      return 0;
+    }
+    return Long.parseLong(result.get("count"));
+  }
+
+  @Override
   public AccountLinkingSession find(Tenant tenant, AccountLinkingState state) {
     // The state arrives on URLs anyone can open, and may be missing. Without one there is no
     // session to find, and querying with a null would fail rather than come back empty.

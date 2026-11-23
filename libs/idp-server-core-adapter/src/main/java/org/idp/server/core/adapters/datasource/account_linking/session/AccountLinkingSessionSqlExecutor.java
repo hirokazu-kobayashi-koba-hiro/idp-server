@@ -52,4 +52,6 @@ public interface AccountLinkingSessionSqlExecutor {
   List<Map<String, String>> selectListByUser(Tenant tenant, UserIdentifier userIdentifier);
 
   List<Map<String, String>> selectParkedList(Tenant tenant, int limit);
+
+  Map<String, String> selectParkedCount(Tenant tenant);
 }

@@ -173,6 +173,105 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/management/organizations/{organization-id}/tenants/{tenant-id}/linked-external-accounts/unlink-all:
+    parameters:
+    - $ref: '#/components/parameters/OrganizationId'
+    - $ref: '#/components/parameters/TenantId'
+    post:
+      summary: Unlink a batch of the tenant's linked external accounts
+      description: 'テナントの連携を、1 回の呼び出しで最大 `max_count` 件まで解除します。1 件ずつ保管トークンを外部IdPで失効させてから行を消し（ベストエフォート）、呼び出しごとにコミットします。`remaining` が 0 になるまで繰り返し呼びます。
+
+
+        `provider` を指定するとその連携先の連携だけ、省略するとテナントの全ての連携を解除し、`max_count` に余りがあれば一時保存中の連携セッション（parked）のトークンも失効させて消します。
+
+
+        使いどころ:
+
+        - 連携と一時保存中の連携セッションが合わせて 100 件を超えるテナントは、テナントの削除が 409 で断られます。先にこの API で減らします
+
+        - 連携が残っている連携先の設定は消せません（409）。先にこの API で `provider` を指定して解除します
+
+
+        連携 1 件ごとのセキュリティイベントは発行しません（呼び出しごとに監査ログに残ります）。
+
+
+        必要な権限: `idp:linked-account:delete`
+
+        '
+      tags:
+      - organization-linked-account
+      parameters:
+      - $ref: '#/components/parameters/DryRun'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  description: 解除する連携先（`sso_provider`）。省略するとテナント全体
+                max_count:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  default: 100
+                  description: 1 回で解除する上限。1 件ごとに外部IdPを呼ぶので、呼び出しの時間はおよそこの件数に比例します
+            example:
+              provider: google
+              max_count: 100
+      responses:
+        '200':
+          description: 解除した件数と残りの件数（dry run では残りの件数だけ）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  properties:
+                    unlinked:
+                      type: integer
+                      description: 解除した連携の数
+                    revoked:
+                      type: integer
+                      description: そのうち、保管トークンを全て失効できた数
+                    parked_sessions:
+                      type: integer
+                      description: 消した一時保存中の連携セッションの数（`provider` 指定時は常に 0）
+                    revoked_parked_sessions:
+                      type: integer
+                    remaining:
+                      type: integer
+                      description: 残っている連携の数（`provider` 省略時は一時保存中の連携セッションを含む）
+                - type: object
+                  properties:
+                    message:
+                      type: string
+                    remaining:
+                      type: integer
+                    max_count:
+                      type: integer
+                    dry_run:
+                      type: boolean
+              example:
+                unlinked: 100
+                revoked: 98
+                parked_sessions: 0
+                revoked_parked_sessions: 0
+                remaining: 9900
+        '400':
+          description: '`provider` が空文字列、または `max_count` が 1〜1000 の整数でない'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 権限不足または無効な組織アクセス
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
   parameters:
     OrganizationId:

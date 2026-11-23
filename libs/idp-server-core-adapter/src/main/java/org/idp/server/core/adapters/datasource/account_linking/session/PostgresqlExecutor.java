@@ -227,4 +227,14 @@ public class PostgresqlExecutor implements AccountLinkingSessionSqlExecutor {
             AccountLinkingSessionStatus.PARKED.name().toLowerCase(),
             limit));
   }
+
+  @Override
+  public Map<String, String> selectParkedCount(Tenant tenant) {
+    return new SqlExecutor()
+        .selectOne(
+            "SELECT count(*) AS count FROM account_linking_sessions"
+                + " WHERE tenant_id = ?::uuid AND status = ?;",
+            List.of(
+                tenant.identifierUUID(), AccountLinkingSessionStatus.PARKED.name().toLowerCase()));
+  }
 }

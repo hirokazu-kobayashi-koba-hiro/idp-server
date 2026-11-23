@@ -44,7 +44,16 @@ class TenantLinkedAccountCleanupTest {
     @Override
     public List<LinkedExternalAccount> findList(Tenant tenant, LinkedExternalAccountQueries q) {
       accountPagesRead++;
-      return accounts.values().stream().limit(q.limit()).toList();
+      return accounts.values().stream().filter(a -> matches(a, q)).limit(q.limit()).toList();
+    }
+
+    @Override
+    public long findTotalCount(Tenant tenant, LinkedExternalAccountQueries q) {
+      return accounts.values().stream().filter(a -> matches(a, q)).count();
+    }
+
+    static boolean matches(LinkedExternalAccount account, LinkedExternalAccountQueries q) {
+      return !q.hasProvider() || account.provider().value().equals(q.provider());
     }
 
     @Override
@@ -66,11 +75,6 @@ class TenantLinkedAccountCleanupTest {
     @Override
     public LinkedExternalAccount find(
         Tenant tenant, UserIdentifier userIdentifier, AccountAlias alias) {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public long findTotalCount(Tenant tenant, LinkedExternalAccountQueries queries) {
       throw new UnsupportedOperationException();
     }
 
@@ -132,6 +136,11 @@ class TenantLinkedAccountCleanupTest {
     @Override
     public List<AccountLinkingSession> findParkedList(Tenant tenant, int limit) {
       return sessions.values().stream().filter(s -> s.status().isParked()).limit(limit).toList();
+    }
+
+    @Override
+    public long countParked(Tenant tenant) {
+      return sessions.values().stream().filter(s -> s.status().isParked()).count();
     }
 
     @Override
@@ -204,11 +213,15 @@ class TenantLinkedAccountCleanupTest {
       new TenantLinkedAccountCleanup(store, store, sessions, sessions, revoker);
 
   void addAccount(String id) {
+    addAccount(id, PROVIDER);
+  }
+
+  void addAccount(String id, ExternalIdpProvider provider) {
     store.accounts.put(
         id,
         new LinkedExternalAccount.Builder()
             .identifier(new LinkedExternalAccountIdentifier(id))
-            .provider(PROVIDER)
+            .provider(provider)
             .build());
   }
 
@@ -295,7 +308,82 @@ class TenantLinkedAccountCleanupTest {
   void doesNothingForATenantWithoutLinks() {
     TenantLinkedAccountCleanupResult result = cleanup.cleanup(TENANT);
 
-    assertEquals(new TenantLinkedAccountCleanupResult(0, 0, 0, 0), result);
+    assertEquals(new TenantLinkedAccountCleanupResult(0, 0, 0, 0, 0), result);
+    assertTrue(revoker.revoked.isEmpty());
+  }
+
+  @Test
+  void unlinkRemovesUpToMaxCountAndSaysHowManyRemain() {
+    for (int i = 0; i < 5; i++) {
+      addAccount("account-" + i);
+    }
+    addSession("parked", AccountLinkingSessionStatus.PARKED);
+
+    TenantLinkedAccountCleanupResult result = cleanup.unlink(TENANT, null, 3);
+
+    assertEquals(3, result.accounts());
+    assertEquals(0, result.parkedSessions());
+    assertEquals(3, result.remaining());
+    assertEquals(2, store.accounts.size());
+  }
+
+  @Test
+  void unlinkSpendsWhatIsLeftOfMaxCountOnParkedSessions() {
+    addAccount("account");
+    addSession("parked-1", AccountLinkingSessionStatus.PARKED);
+    addSession("parked-2", AccountLinkingSessionStatus.PARKED);
+
+    TenantLinkedAccountCleanupResult result = cleanup.unlink(TENANT, null, 2);
+
+    assertEquals(1, result.accounts());
+    assertEquals(1, result.parkedSessions());
+    assertEquals(1, result.remaining());
+    assertEquals(List.of("account", "parked-1"), revoker.revoked);
+  }
+
+  @Test
+  void unlinkWithAProviderLeavesOtherProvidersAndParkedSessions() {
+    ExternalIdpProvider other = new ExternalIdpProvider("other-idp");
+    addAccount("mine");
+    addAccount("theirs", other);
+    addSession("parked", AccountLinkingSessionStatus.PARKED);
+
+    TenantLinkedAccountCleanupResult result = cleanup.unlink(TENANT, PROVIDER.value(), 10);
+
+    assertEquals(1, result.accounts());
+    assertEquals(0, result.parkedSessions());
+    assertEquals(0, result.remaining());
+    assertEquals(List.of("theirs"), List.copyOf(store.accounts.keySet()));
+    assertEquals(1, sessions.sessions.size());
+    assertEquals(2, cleanup.count(TENANT, null));
+  }
+
+  @Test
+  void aTenantWithinTheDeletionLimitHasNoDependents() {
+    for (int i = 0; i < TenantLinkedAccountCleanup.DELETION_LIMIT - 1; i++) {
+      addAccount("account-" + i);
+    }
+    addSession("parked", AccountLinkingSessionStatus.PARKED);
+
+    assertTrue(cleanup.dependents(TENANT).isEmpty());
+  }
+
+  @Test
+  void aTenantBeyondTheDeletionLimitNamesWhatRemains() {
+    for (int i = 0; i < TenantLinkedAccountCleanup.DELETION_LIMIT; i++) {
+      addAccount("account-" + i);
+    }
+    addSession("parked", AccountLinkingSessionStatus.PARKED);
+
+    Map<String, Long> dependents = cleanup.dependents(TENANT);
+
+    assertEquals(
+        Map.of(
+            "linked_external_accounts",
+            (long) TenantLinkedAccountCleanup.DELETION_LIMIT,
+            "parked_account_linking_sessions",
+            1L),
+        dependents);
     assertTrue(revoker.revoked.isEmpty());
   }
 }

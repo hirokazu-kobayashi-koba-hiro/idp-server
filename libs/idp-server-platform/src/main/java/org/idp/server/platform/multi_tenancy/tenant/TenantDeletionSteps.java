@@ -15,7 +15,9 @@
  */
 package org.idp.server.platform.multi_tenancy.tenant;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.idp.server.platform.dependency.ApplicationComponentContainer;
 import org.idp.server.platform.log.LoggerWrapper;
 import org.idp.server.platform.plugin.PluginLoader;
@@ -39,6 +41,13 @@ public class TenantDeletionSteps {
             .toList();
     steps.forEach(step -> log.info("Tenant deletion step registered: {}", step.name()));
     return new TenantDeletionSteps(steps);
+  }
+
+  /** What every feature needs removed before the tenant can be deleted; empty when nothing. */
+  public Map<String, Long> dependents(Tenant tenant) {
+    Map<String, Long> dependents = new LinkedHashMap<>();
+    steps.forEach(step -> dependents.putAll(step.dependents(tenant)));
+    return dependents;
   }
 
   public void runBefore(Tenant tenant) {

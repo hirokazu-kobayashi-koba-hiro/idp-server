@@ -183,7 +183,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
     delete:
       summary: Delete tenant within organization
-      description: 組織の特定のテナントを削除します
+      description: '組織の特定のテナントを削除します。
+
+
+        削除の前に、テナントの連携（アカウント連携）の保管トークンを外部IdPで失効させます。連携と一時保存中の連携セッションが合わせて 100 件を超えるときは、1 件ずつ外部IdPを呼ぶと削除の処理が長くなりすぎるので、409 で断ります。連携の管理 API の `unlink-all` で先に解除してから削除します。
+
+        '
       tags:
       - organization-tenant
       parameters:
@@ -191,6 +196,29 @@ paths:
       responses:
         '204':
           description: テナントの削除が成功しました
+        '409':
+          description: 削除の前に片付けるもの（連携）が残っています。dry run でも同じ判定をします
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: conflict
+                  error_description:
+                    type: string
+                  linked_external_accounts:
+                    type: integer
+                    description: 残っている連携の数
+                  parked_account_linking_sessions:
+                    type: integer
+                    description: 残っている一時保存中の連携セッションの数
+              example:
+                error: conflict
+                error_description: Data that must be removed before the tenant is deleted remains. Remove it first.
+                linked_external_accounts: 12000
+                parked_account_linking_sessions: 3
         '403':
           description: 権限不足または無効な組織・テナントアクセス
           content:

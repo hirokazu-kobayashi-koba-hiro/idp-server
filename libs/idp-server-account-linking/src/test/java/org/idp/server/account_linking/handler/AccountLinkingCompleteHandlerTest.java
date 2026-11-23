@@ -84,6 +84,11 @@ class AccountLinkingCompleteHandlerTest {
     }
 
     @Override
+    public long countParked(Tenant tenant) {
+      return rows.values().stream().filter(s -> s.status().isParked()).count();
+    }
+
+    @Override
     public void register(Tenant tenant, AccountLinkingSession session) {
       rows.put(session.state().value(), session);
     }

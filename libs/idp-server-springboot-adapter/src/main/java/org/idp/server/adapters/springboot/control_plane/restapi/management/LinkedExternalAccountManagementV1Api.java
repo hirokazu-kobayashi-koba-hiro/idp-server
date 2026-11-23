@@ -23,6 +23,7 @@ import org.idp.server.account_linking.LinkedExternalAccountQueries;
 import org.idp.server.adapters.springboot.application.restapi.ParameterTransformable;
 import org.idp.server.adapters.springboot.control_plane.model.OperatorPrincipal;
 import org.idp.server.control_plane.management.identity.user.UserManagementApi;
+import org.idp.server.control_plane.management.identity.user.io.LinkedExternalAccountsUnlinkRequest;
 import org.idp.server.control_plane.management.identity.user.io.UserManagementResponse;
 import org.idp.server.platform.multi_tenancy.tenant.TenantIdentifier;
 import org.idp.server.platform.type.RequestAttributes;
@@ -90,6 +91,25 @@ public class LinkedExternalAccountManagementV1Api implements ParameterTransforma
             operatorPrincipal.authenticationContext(),
             tenantIdentifier,
             new LinkedExternalAccountIdentifier(id),
+            requestAttributes,
+            dryRun);
+    return toResponse(response);
+  }
+
+  @PostMapping("/unlink-all")
+  public ResponseEntity<?> unlinkAll(
+      @AuthenticationPrincipal OperatorPrincipal operatorPrincipal,
+      @PathVariable("tenant-id") TenantIdentifier tenantIdentifier,
+      @RequestBody(required = false) Map<String, Object> body,
+      @RequestParam(value = "dry_run", required = false, defaultValue = "false") boolean dryRun,
+      HttpServletRequest httpServletRequest) {
+
+    RequestAttributes requestAttributes = transform(httpServletRequest);
+    UserManagementResponse response =
+        userManagementApi.unlinkLinkedExternalAccounts(
+            operatorPrincipal.authenticationContext(),
+            tenantIdentifier,
+            new LinkedExternalAccountsUnlinkRequest(body),
             requestAttributes,
             dryRun);
     return toResponse(response);

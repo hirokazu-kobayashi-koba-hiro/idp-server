@@ -15,6 +15,8 @@
  */
 package org.idp.server.platform.multi_tenancy.tenant;
 
+import java.util.Map;
+
 /**
  * Work a feature does before a tenant is deleted.
  *
@@ -25,6 +27,17 @@ package org.idp.server.platform.multi_tenancy.tenant;
 public interface TenantDeletionStep {
 
   String name();
+
+  /**
+   * What must be removed before the tenant can be deleted, by name, with how many are left; empty
+   * when {@link #beforeDeletion} can undo everything within the deletion request.
+   *
+   * <p>Undoing something elsewhere takes a call per item. A feature holding more than a request can
+   * get through names it here, and the deletion is refused until it has been removed in batches.
+   */
+  default Map<String, Long> dependents(Tenant tenant) {
+    return Map.of();
+  }
 
   void beforeDeletion(Tenant tenant);
 }

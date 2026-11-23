@@ -15,6 +15,27 @@
  */
 package org.idp.server.account_linking;
 
-/** How many links and parked sessions a tenant's cleanup removed, and how many it fully revoked. */
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * How many links and parked sessions a tenant's cleanup removed, how many it fully revoked, and how
+ * many it left (always 0 when it removes everything).
+ */
 public record TenantLinkedAccountCleanupResult(
-    int accounts, int revokedAccounts, int parkedSessions, int revokedParkedSessions) {}
+    int accounts,
+    int revokedAccounts,
+    int parkedSessions,
+    int revokedParkedSessions,
+    long remaining) {
+
+  public Map<String, Object> toMap() {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("unlinked", accounts);
+    map.put("revoked", revokedAccounts);
+    map.put("parked_sessions", parkedSessions);
+    map.put("revoked_parked_sessions", revokedParkedSessions);
+    map.put("remaining", remaining);
+    return map;
+  }
+}

@@ -33,4 +33,7 @@ public interface AccountLinkingSessionQueryRepository {
    * Up to {@code limit} of the tenant's parked sessions, the only ones holding tokens of their own.
    */
   List<AccountLinkingSession> findParkedList(Tenant tenant, int limit);
+
+  /** How many of the tenant's sessions are parked. */
+  long countParked(Tenant tenant);
 }

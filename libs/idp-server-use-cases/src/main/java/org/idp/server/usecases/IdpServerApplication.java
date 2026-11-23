@@ -28,6 +28,7 @@ import org.idp.server.account_linking.AccountLinkingTokenCipher;
 import org.idp.server.account_linking.LinkedExternalAccountRevoker;
 import org.idp.server.account_linking.LinkedExternalAccountTokenService;
 import org.idp.server.account_linking.LinkingProviderSummaryService;
+import org.idp.server.account_linking.TenantLinkedAccountCleanup;
 import org.idp.server.account_linking.gateway.ExternalIdpIdTokenGateway;
 import org.idp.server.account_linking.gateway.ExternalIdpTokenGateway;
 import org.idp.server.account_linking.gateway.ExternalIdpUserinfoGateway;
@@ -921,6 +922,13 @@ public class IdpServerApplication {
             accountLinkingConfigurationResolver,
             new ExternalIdpTokenGateway(httpRequestExecutor),
             accountLinkingTokenCipher);
+    TenantLinkedAccountCleanup tenantLinkedAccountCleanup =
+        new TenantLinkedAccountCleanup(
+            linkedExternalAccountQueryRepository,
+            linkedExternalAccountCommandRepository,
+            accountLinkingSessionQueryRepository,
+            accountLinkingSessionCommandRepository,
+            linkedExternalAccountRevoker);
     this.accountLinkingApi =
         TenantAwareEntryServiceProxy.createProxy(
             new AccountLinkingEntryService(
@@ -1272,7 +1280,8 @@ public class IdpServerApplication {
                 securityEventPublisher,
                 linkedExternalAccountQueryRepository,
                 linkedExternalAccountCommandRepository,
-                linkedExternalAccountRevoker),
+                linkedExternalAccountRevoker,
+                tenantLinkedAccountCleanup),
             UserManagementApi.class,
             databaseTypeProvider);
 
@@ -1508,7 +1517,8 @@ public class IdpServerApplication {
                 securityEventPublisher,
                 linkedExternalAccountQueryRepository,
                 linkedExternalAccountCommandRepository,
-                linkedExternalAccountRevoker),
+                linkedExternalAccountRevoker,
+                tenantLinkedAccountCleanup),
             OrgUserManagementApi.class,
             databaseTypeProvider);
 

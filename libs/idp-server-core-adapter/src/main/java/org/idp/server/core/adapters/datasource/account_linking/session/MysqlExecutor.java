@@ -226,4 +226,14 @@ public class MysqlExecutor implements AccountLinkingSessionSqlExecutor {
             AccountLinkingSessionStatus.PARKED.name().toLowerCase(),
             limit));
   }
+
+  @Override
+  public Map<String, String> selectParkedCount(Tenant tenant) {
+    return new SqlExecutor()
+        .selectOne(
+            "SELECT count(*) AS count FROM account_linking_sessions"
+                + " WHERE tenant_id = ? AND status = ?;",
+            List.of(
+                tenant.identifierValue(), AccountLinkingSessionStatus.PARKED.name().toLowerCase()));
+  }
 }

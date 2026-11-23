@@ -25,6 +25,7 @@ import org.idp.server.account_linking.LinkedExternalAccountQueries;
 import org.idp.server.control_plane.base.OrganizationAuthenticationContext;
 import org.idp.server.control_plane.base.definition.AdminPermissions;
 import org.idp.server.control_plane.base.definition.DefaultAdminPermission;
+import org.idp.server.control_plane.management.identity.user.io.LinkedExternalAccountsUnlinkRequest;
 import org.idp.server.control_plane.management.identity.user.io.UserManagementResponse;
 import org.idp.server.control_plane.management.identity.user.io.UserRegistrationRequest;
 import org.idp.server.core.openid.identity.UserIdentifier;
@@ -138,6 +139,9 @@ public interface OrgUserManagementApi {
       map.put(
           "deleteLinkedExternalAccountById",
           new AdminPermissions(Set.of(DefaultAdminPermission.LINKED_ACCOUNT_DELETE)));
+      map.put(
+          "unlinkLinkedExternalAccounts",
+          new AdminPermissions(Set.of(DefaultAdminPermission.LINKED_ACCOUNT_DELETE)));
     } else {
       // PUBLIC tenants require USER_* permissions
       map.put("create", new AdminPermissions(Set.of(DefaultAdminPermission.USER_CREATE)));
@@ -177,6 +181,9 @@ public interface OrgUserManagementApi {
           new AdminPermissions(Set.of(DefaultAdminPermission.LINKED_ACCOUNT_READ)));
       map.put(
           "deleteLinkedExternalAccountById",
+          new AdminPermissions(Set.of(DefaultAdminPermission.LINKED_ACCOUNT_DELETE)));
+      map.put(
+          "unlinkLinkedExternalAccounts",
           new AdminPermissions(Set.of(DefaultAdminPermission.LINKED_ACCOUNT_DELETE)));
     }
 
@@ -453,6 +460,18 @@ public interface OrgUserManagementApi {
       OrganizationAuthenticationContext authenticationContext,
       TenantIdentifier tenantIdentifier,
       LinkedExternalAccountIdentifier identifier,
+      RequestAttributes requestAttributes,
+      boolean dryRun);
+
+  /**
+   * Unlinks up to {@code max_count} of the tenant's linked external accounts (one provider's, or
+   * the whole tenant's and then its parked linking sessions), revoking their tokens, and says how
+   * many remain. Called until none do.
+   */
+  UserManagementResponse unlinkLinkedExternalAccounts(
+      OrganizationAuthenticationContext authenticationContext,
+      TenantIdentifier tenantIdentifier,
+      LinkedExternalAccountsUnlinkRequest request,
       RequestAttributes requestAttributes,
       boolean dryRun);
 }

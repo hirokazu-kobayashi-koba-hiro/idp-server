@@ -41,6 +41,8 @@ import org.idp.server.platform.type.RequestAttributes;
  *
  * <ul>
  *   <li>Tenant existence verification
+ *   <li>Refusal (409) while a feature holds more than the request can undo (e.g. many linked
+ *       accounts, removed beforehand in batches)
  *   <li>Each feature's work before the deletion (e.g. revoking linked accounts' external tokens)
  *   <li>Tenant deletion from repository
  * </ul>
@@ -82,7 +84,18 @@ public class TenantDeletionService implements TenantManagementService<TenantDele
 
     builder.withBefore(before);
 
-    // 2. Dry-run check
+    // 2. What must be removed first, more than this request can undo
+    Map<String, Long> dependents = deletionSteps.dependents(before);
+    if (!dependents.isEmpty()) {
+      Map<String, Object> contents = new HashMap<>(dependents);
+      contents.put("error", "conflict");
+      contents.put(
+          "error_description",
+          "Data that must be removed before the tenant is deleted remains. Remove it first.");
+      return new TenantManagementResponse(TenantManagementStatus.CONFLICT, contents);
+    }
+
+    // 3. Dry-run check
     if (dryRun) {
       Map<String, Object> response = new HashMap<>();
       response.put("message", "Deletion simulated successfully");
@@ -91,13 +104,13 @@ public class TenantDeletionService implements TenantManagementService<TenantDele
       return new TenantManagementResponse(TenantManagementStatus.OK, response);
     }
 
-    // 3. What features hold outside this database, undone while the rows still say what it is
+    // 4. What features hold outside this database, undone while the rows still say what it is
     deletionSteps.runBefore(before);
 
-    // 4. Repository operation
+    // 5. Repository operation
     tenantCommandRepository.delete(tenantIdentifier);
 
-    // 5. Return NO_CONTENT response
+    // 6. Return NO_CONTENT response
     return new TenantManagementResponse(TenantManagementStatus.NO_CONTENT, Map.of());
   }
 }

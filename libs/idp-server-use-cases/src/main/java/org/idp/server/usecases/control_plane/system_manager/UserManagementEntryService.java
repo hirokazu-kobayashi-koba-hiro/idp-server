@@ -22,6 +22,7 @@ import org.idp.server.account_linking.AccountAlias;
 import org.idp.server.account_linking.LinkedExternalAccountIdentifier;
 import org.idp.server.account_linking.LinkedExternalAccountQueries;
 import org.idp.server.account_linking.LinkedExternalAccountRevoker;
+import org.idp.server.account_linking.TenantLinkedAccountCleanup;
 import org.idp.server.account_linking.repository.LinkedExternalAccountCommandRepository;
 import org.idp.server.account_linking.repository.LinkedExternalAccountQueryRepository;
 import org.idp.server.control_plane.base.AdminAuthenticationContext;
@@ -33,6 +34,7 @@ import org.idp.server.control_plane.management.identity.user.handler.*;
 import org.idp.server.control_plane.management.identity.user.handler.LinkedExternalAccountDeleteByIdService;
 import org.idp.server.control_plane.management.identity.user.handler.LinkedExternalAccountFindByIdService;
 import org.idp.server.control_plane.management.identity.user.handler.LinkedExternalAccountsFindAllService;
+import org.idp.server.control_plane.management.identity.user.handler.LinkedExternalAccountsUnlinkService;
 import org.idp.server.control_plane.management.identity.user.handler.UserCreationService;
 import org.idp.server.control_plane.management.identity.user.handler.UserDeletionService;
 import org.idp.server.control_plane.management.identity.user.handler.UserFindListService;
@@ -48,6 +50,7 @@ import org.idp.server.control_plane.management.identity.user.handler.UserUpdateS
 import org.idp.server.control_plane.management.identity.user.io.*;
 import org.idp.server.control_plane.management.identity.user.io.LinkedExternalAccountByIdRequest;
 import org.idp.server.control_plane.management.identity.user.io.LinkedExternalAccountsFindAllRequest;
+import org.idp.server.control_plane.management.identity.user.io.LinkedExternalAccountsUnlinkRequest;
 import org.idp.server.control_plane.management.identity.user.verifier.UserRegistrationRelatedDataVerifier;
 import org.idp.server.control_plane.management.identity.user.verifier.UserRegistrationVerifier;
 import org.idp.server.core.openid.identity.UserIdentifier;
@@ -92,7 +95,8 @@ public class UserManagementEntryService implements UserManagementApi {
       SecurityEventPublisher securityEventPublisher,
       LinkedExternalAccountQueryRepository linkedExternalAccountQueryRepository,
       LinkedExternalAccountCommandRepository linkedExternalAccountCommandRepository,
-      LinkedExternalAccountRevoker linkedExternalAccountRevoker) {
+      LinkedExternalAccountRevoker linkedExternalAccountRevoker,
+      TenantLinkedAccountCleanup tenantLinkedAccountCleanup) {
     this.auditLogPublisher = auditLogPublisher;
 
     UserRegistrationRelatedDataVerifier relatedDataVerifier =
@@ -119,7 +123,8 @@ public class UserManagementEntryService implements UserManagementApi {
             managementEventPublisher,
             linkedExternalAccountQueryRepository,
             linkedExternalAccountCommandRepository,
-            linkedExternalAccountRevoker);
+            linkedExternalAccountRevoker,
+            tenantLinkedAccountCleanup);
   }
 
   private UserManagementHandler createHandler(
@@ -135,7 +140,8 @@ public class UserManagementEntryService implements UserManagementApi {
       ManagementEventPublisher managementEventPublisher,
       LinkedExternalAccountQueryRepository linkedExternalAccountQueryRepository,
       LinkedExternalAccountCommandRepository linkedExternalAccountCommandRepository,
-      LinkedExternalAccountRevoker linkedExternalAccountRevoker) {
+      LinkedExternalAccountRevoker linkedExternalAccountRevoker,
+      TenantLinkedAccountCleanup tenantLinkedAccountCleanup) {
 
     UserRegistrationRelatedDataVerifier relatedDataVerifier =
         new UserRegistrationRelatedDataVerifier(
@@ -214,6 +220,9 @@ public class UserManagementEntryService implements UserManagementApi {
             linkedExternalAccountCommandRepository,
             linkedExternalAccountRevoker,
             managementEventPublisher));
+    services.put(
+        "unlinkLinkedExternalAccounts",
+        new LinkedExternalAccountsUnlinkService(tenantLinkedAccountCleanup));
 
     return new UserManagementHandler(services, this, tenantQueryRepository);
   }
@@ -662,6 +671,29 @@ public class UserManagementEntryService implements UserManagementApi {
             authenticationContext,
             tenantIdentifier,
             new LinkedExternalAccountByIdRequest(identifier),
+            requestAttributes,
+            dryRun);
+
+    AuditLog auditLog = AuditLogCreator.create(result.context());
+    auditLogPublisher.publish(auditLog);
+
+    return result.toResponse(dryRun);
+  }
+
+  @Override
+  public UserManagementResponse unlinkLinkedExternalAccounts(
+      AdminAuthenticationContext authenticationContext,
+      TenantIdentifier tenantIdentifier,
+      LinkedExternalAccountsUnlinkRequest request,
+      RequestAttributes requestAttributes,
+      boolean dryRun) {
+
+    UserManagementResult result =
+        handler.handle(
+            "unlinkLinkedExternalAccounts",
+            authenticationContext,
+            tenantIdentifier,
+            request,
             requestAttributes,
             dryRun);
 
