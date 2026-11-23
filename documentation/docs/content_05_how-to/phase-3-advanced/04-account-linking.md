@@ -95,7 +95,7 @@ curl -X POST "${IDP_SERVER_URL}/v1/management/organizations/${ORGANIZATION_ID}/t
 | `payload.redirect_uri` | Step 1 で登録したコールバックURLと同じ値 |
 | `payload.scopes_supported` | RP が `link` で `scope` を省略したときに外部IdPへ要求するスコープ。RP はこの範囲でしか指定できない。`openid` を入れた連携先では、RP の `scope` にも `openid` が要る |
 | `payload.revocation_endpoint` | 任意。解除とユーザー削除のときに保管トークンを失効させる先。無ければ失効させずに連携だけを消す |
-| `payload.refresh_token_expires_in` | 保管するリフレッシュトークンの有効期間（秒）。外部IdPの実際の期限に合わせる。未設定なら期限は不明として扱い、アクセストークンが切れるたびにリフレッシュを試す |
+| `payload.refresh_token_expires_in` | 保管するリフレッシュトークンの有効期間（秒）。外部IdPの実際の期限に合わせる。期限を過ぎると外部IdPに問い合わせずに `relink_required` で断る。未設定なら期限は不明として扱い、アクセストークンが切れるたびにリフレッシュを試す。リフレッシュトークンに期限が無い・使うたびに延びる（`offline_access` のオフライントークンなど）・期限が分からない連携先では設定しない |
 | `payload.duplicate_link_policy` | 同じ外部アカウントが別ユーザーに連携済みのとき。`reject`（既定、409）/ `allow` |
 | `payload.multiple_accounts` | 1 人がこの連携先のアカウントを複数連携できるか。`false`（既定）なら 1 件で、もう一度連携すると更新し、別のアカウントは 409（先に解除）。`true` なら連携するたびに追加（同じ外部アカウントは更新）。`alias` はどちらも `{provider}-{乱数}` |
 | `payload.max_accounts` | `multiple_accounts: true` のとき、1 人がつなげる件数の上限。既定 10、1〜100。達すると追加は 409（`account_limit_reached`）、更新はできる。`multiple_accounts: false` では読まない（1 件） |
@@ -396,7 +396,7 @@ cd e2e && npm test -- --testPathPattern=scenario-16
 | `complete` が `409` | `account_already_linked`: 同じ外部アカウントが別ユーザーに連携済み（`reject`） / `another_account_linked`: この連携先の別のアカウントを連携済み（`multiple_accounts: false`） / `account_limit_reached`: この連携先の連携が `max_accounts` 件に達している | `duplicate_link_policy` を見直す / 前の連携を解除してから、期限内なら同じ `state` で `complete` を送り直す |
 | トークン取得が `404 not_found` | 保存していた `alias` の連携が解除された。別のアカウントにつなぎ直されると `alias` が変わる | 一覧を引き直して、今の `alias` を使う |
 | トークン取得が `400 provider_unavailable` | 連携先が削除・無効化された | 連携先の設定を戻す。戻さないなら、その連携は使えないとユーザーに伝える |
-| トークン取得が `400 relink_required` | リフレッシュトークンが無い・期限切れ・拒否された | `refresh_token_expires_in` と、外部IdPがリフレッシュトークンを返すスコープ（例: `offline_access`）を確認 |
+| トークン取得が `400 relink_required` | リフレッシュトークンが無い・期限切れ・拒否された | `refresh_token_expires_in` が外部IdPの実際の期限より短くないか（期限が無い・延びるなら設定しない）と、外部IdPがリフレッシュトークンを返すスコープ（例: `offline_access`）を確認 |
 | `link` が `403` | 連携先がクライアントの `linking_providers` に無い | Step 4 を確認 |
 | `link` が `400`（scope） | 要求した `scope` が連携先の `scopes_supported` に無い | 要求を連携先の設定の範囲にする |
 | `link` が `400 provider_unavailable` | `{provider}` の連携先が無い、`sso_provider` の名前が違う、または `enabled: false` | `sso_provider` と `enabled` を確認。運用で止めているなら、RP はその連携先が使えないことを利用者に伝える |

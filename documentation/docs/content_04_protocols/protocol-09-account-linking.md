@@ -268,6 +268,14 @@ iframe に埋め込むと third-party 文脈になり、Safari の ITP と Chrom
 
 `refresh_token_expires_in` はリフレッシュトークンの有効期間です。トークン応答はリフレッシュトークンの期限を返さないため、この値で期限を決めます。未設定なら期限は「不明」として扱い、アクセストークンが切れたらリフレッシュを試して、外部IdPの応答に従います。
 
+設定すると、連携したとき（リフレッシュで新しいリフレッシュトークンが返ったときも）の時刻にこの秒数を足した時刻を期限として保管します。期限を過ぎたら外部IdPには問い合わせず、保管トークンの取得を `relink_required` で断ります。リフレッシュでリフレッシュトークンが返らない（ローテーションしない）連携先では、期限は元のままです。
+
+次のような連携先では、`refresh_token_expires_in` を設定しないでください。設定した期限を過ぎると、外部IdPではまだ使えるリフレッシュトークンを、こちらで先に使えないものとして扱います。
+
+- リフレッシュトークンに期限が無い
+- 使うたびに期限が延びる（`offline_access` で発行するオフライントークンなど）
+- 期限が分からない
+
 `revocation_endpoint` は解除、ユーザーの削除、テナントの削除のとき（`revoke_on_relink: true` なら連携し直しのときも）に保管トークンを失効させる先です。省略すると、外部IdP側のトークンは失効させずに連携だけを削除します。クライアント認証はトークンエンドポイントと同じ方式で行います。`client_authentication_type` が `client_secret_basic` なら Basic 認証、それ以外はリクエストボディの `client_secret` です。`private_key_jwt` などには対応していません。
 
 `multiple_accounts` は、1 人のユーザーがこの連携先のアカウントをいくつ連携できるかです。
@@ -406,6 +414,8 @@ token={ユーザーのアクセストークン}&client_id=...&client_secret=...
 システムレベルは `/v1/management/tenants/{tenant-id}/users/{user-id}/linked-external-accounts` から始まる同じ形です。
 
 ユーザーを指定せずにテナント全体の連携を見るときは `.../tenants/{tenant-id}/linked-external-accounts`（一覧、`provider`・`user_id`・`from`・`to` で絞り込み、`total_count` 付き）と `.../linked-external-accounts/{id}`（個別取得・解除）を使います。権限は同じです。
+
+まとめて解除するときは `POST .../linked-external-accounts/unlink-all`（`idp:linked-account:delete`）を使います。1 回で最大 `max_count`（既定 100、1〜1000）件を解除して残りの件数（`remaining`）を返すので、0 になるまで繰り返し呼びます。`provider` を付けるとその連携先だけを解除します。連携が残っている連携先の設定を消すとき（409）と、連携と一時保存中の連携セッションが合わせて 100 件を超えるテナントを削除するとき（409）は、先にこれで解除します。連携 1 件ごとのセキュリティイベントは出さず、呼び出しが監査ログに残ります。
 
 入出力は、1 人のユーザーの連携は [ユーザー管理API](/docs/content_07_reference/cp-user-api-ja/)、テナント全体の連携は [連携管理API](/docs/content_07_reference/cp-linked-account-api-ja/) にあります。
 
