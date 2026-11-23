@@ -27,6 +27,7 @@ import org.idp.server.core.openid.identity.User;
 import org.idp.server.core.openid.token.OAuthToken;
 import org.idp.server.platform.multi_tenancy.tenant.Tenant;
 import org.idp.server.platform.multi_tenancy.tenant.TenantCommandRepository;
+import org.idp.server.platform.multi_tenancy.tenant.TenantDeletionSteps;
 import org.idp.server.platform.multi_tenancy.tenant.TenantIdentifier;
 import org.idp.server.platform.multi_tenancy.tenant.TenantQueryRepository;
 import org.idp.server.platform.type.RequestAttributes;
@@ -40,19 +41,28 @@ import org.idp.server.platform.type.RequestAttributes;
  *
  * <ul>
  *   <li>Tenant existence verification
+ *   <li>Refusal (409) while a feature holds more than the request can undo (e.g. many linked
+ *       accounts, removed beforehand in batches)
+ *   <li>Each feature's work before the deletion (e.g. revoking linked accounts' external tokens)
  *   <li>Tenant deletion from repository
  * </ul>
+ *
+ * <p>The tenant's rows go with it through foreign key cascades, which do nothing outside this
+ * database. Features undo what they hold elsewhere first, through {@link TenantDeletionSteps}.
  */
 public class TenantDeletionService implements TenantManagementService<TenantDeleteRequest> {
 
   private final TenantQueryRepository tenantQueryRepository;
   private final TenantCommandRepository tenantCommandRepository;
+  private final TenantDeletionSteps deletionSteps;
 
   public TenantDeletionService(
       TenantQueryRepository tenantQueryRepository,
-      TenantCommandRepository tenantCommandRepository) {
+      TenantCommandRepository tenantCommandRepository,
+      TenantDeletionSteps deletionSteps) {
     this.tenantQueryRepository = tenantQueryRepository;
     this.tenantCommandRepository = tenantCommandRepository;
+    this.deletionSteps = deletionSteps;
   }
 
   @Override
@@ -74,7 +84,18 @@ public class TenantDeletionService implements TenantManagementService<TenantDele
 
     builder.withBefore(before);
 
-    // 2. Dry-run check
+    // 2. What must be removed first, more than this request can undo
+    Map<String, Long> dependents = deletionSteps.dependents(before);
+    if (!dependents.isEmpty()) {
+      Map<String, Object> contents = new HashMap<>(dependents);
+      contents.put("error", "conflict");
+      contents.put(
+          "error_description",
+          "Data that must be removed before the tenant is deleted remains. Remove it first.");
+      return new TenantManagementResponse(TenantManagementStatus.CONFLICT, contents);
+    }
+
+    // 3. Dry-run check
     if (dryRun) {
       Map<String, Object> response = new HashMap<>();
       response.put("message", "Deletion simulated successfully");
@@ -83,10 +104,13 @@ public class TenantDeletionService implements TenantManagementService<TenantDele
       return new TenantManagementResponse(TenantManagementStatus.OK, response);
     }
 
-    // 4. Repository operation
+    // 4. What features hold outside this database, undone while the rows still say what it is
+    deletionSteps.runBefore(before);
+
+    // 5. Repository operation
     tenantCommandRepository.delete(tenantIdentifier);
 
-    // 5. Return NO_CONTENT response
+    // 6. Return NO_CONTENT response
     return new TenantManagementResponse(TenantManagementStatus.NO_CONTENT, Map.of());
   }
 }
