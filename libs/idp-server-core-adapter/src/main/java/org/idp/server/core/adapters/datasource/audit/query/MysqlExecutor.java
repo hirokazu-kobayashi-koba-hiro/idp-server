@@ -218,7 +218,7 @@ public class MysqlExecutor implements AuditLogSqlExecutor {
       }
     }
 
-    sql.append(" ORDER BY created_at DESC");
+    sql.append(" ORDER BY created_at DESC, id DESC");
     sql.append(" LIMIT ? OFFSET ?");
     params.add(queries.limit());
     params.add(queries.offset());

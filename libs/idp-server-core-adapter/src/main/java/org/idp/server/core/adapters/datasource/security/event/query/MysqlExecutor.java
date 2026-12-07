@@ -239,7 +239,7 @@ public class MysqlExecutor implements SecurityEventSqlExecutor {
       }
     }
 
-    sql.append(" ORDER BY created_at DESC");
+    sql.append(" ORDER BY created_at DESC, id DESC");
     sql.append(" LIMIT ?");
     sql.append(" OFFSET ?");
     params.add(queries.limit());
