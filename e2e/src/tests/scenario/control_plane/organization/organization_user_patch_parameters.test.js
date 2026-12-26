@@ -809,6 +809,40 @@ describe("organization user management - PATCH parameter tests", () => {
       console.log("✅ New custom property added successfully (previous properties replaced)");
       await deleteUser(userId);
     });
+
+    it("should clear all custom properties with an empty object", async () => {
+      const userId = await creteUser();
+      const response = await patchWithJson({
+        url: `${backendUrl}/v1/management/organizations/${orgId}/tenants/${tenantId}/users/${userId}`,
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: {
+          "custom_properties": {}
+        }
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.data.result).not.toHaveProperty("custom_properties");
+
+      // Verify diff shows the whole custom_properties field as removed
+      expect(response.data).toHaveProperty("diff");
+      expect(response.data.diff.custom_properties.before.department).toBe("Engineering");
+      expect(response.data.diff.custom_properties.after).toBeNull();
+
+      // Verify status unchanged
+      expect(response.data.result.status).toBe(userStatus);
+
+      // Verify by GET
+      const getResponse = await get({
+        url: `${backendUrl}/v1/management/organizations/${orgId}/tenants/${tenantId}/users/${userId}`,
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      expect(getResponse.status).toBe(200);
+      expect(getResponse.data).not.toHaveProperty("custom_properties");
+      expect(getResponse.data.status).toBe(userStatus);
+
+      console.log("✅ Custom properties cleared successfully with correct diff");
+      await deleteUser(userId);
+    });
   });
 
   describe("PATCH - Multiple fields simultaneously", () => {
