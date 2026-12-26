@@ -434,7 +434,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
     patch:
       summary: Partially update user within organization tenant
-      description: 組織内のテナントの特定のユーザーを部分更新します
+      description: |
+        組織内のテナントの特定のユーザーを部分更新します。
+
+        `custom_properties` はマージではなく、送った値で丸ごと置き換えます。空のオブジェクト `{}` を送ると
+        全部消え、`custom_properties` を送らなければ今の値が残ります。
       tags:
       - organization-user
       requestBody:

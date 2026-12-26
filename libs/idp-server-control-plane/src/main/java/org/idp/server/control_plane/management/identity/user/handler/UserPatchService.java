@@ -145,6 +145,13 @@ public class UserPatchService implements UserManagementService<UserUpdateRequest
 
     User updated = before.updateWith(newUser);
 
+    // updateWith() reads an empty map as "not given", but here the caller states the map it wants:
+    // {} clears it, and only an absent key keeps the current one. The key is visible only in the
+    // request, and authentication flows rely on updateWith() ignoring an empty map (#1772).
+    if (request.containsKey("custom_properties")) {
+      updated.setCustomProperties(newUser.customPropertiesValue());
+    }
+
     // Apply policy to merged user if still not set
     if (updated.preferredUsername() == null || updated.preferredUsername().isBlank()) {
       TenantIdentityPolicy policy = tenant.identityPolicyConfig();
